@@ -5,7 +5,7 @@ command instead of copy-pasting an existing module and renaming everything.
 
 ## Install
 
-From the packaged template (once published):
+From nuget.org:
 
 ```bash
 dotnet new install SharedTools.Templates
@@ -31,7 +31,15 @@ This creates a module project `MyIdea` with:
 - `deploy.ps1`, which publishes, uploads and waits for the host to report the drop,
 - `.github/workflows/deploy.yml`, which runs `deploy.ps1` on every push to master/main.
 
-Reference a specific SharedTools.Web version with `--sharedToolsVersion`:
+Point it at your module host with `--hostUrl` (the default is `https://modules.blogfor.net`; the
+`MODULE_HOST_URL` environment variable still overrides it at deploy time):
+
+```bash
+dotnet new sharedmodule -n MyIdea --hostUrl https://my-host.example.com
+```
+
+Reference a specific SharedTools.Web version with `--sharedToolsVersion`. Match the version your host
+runs (default 3.0.0): the host supplies SharedTools.Web at runtime.
 
 ```bash
 dotnet new sharedmodule -n MyIdea --sharedToolsVersion 3.0.0
@@ -59,8 +67,12 @@ To deploy from GitHub instead, put the key in a `production` environment limited
 branch; the setup commands are at the top of `.github/workflows/deploy.yml`. Pushes then deploy
 automatically, and the run fails if the host reports the drop as failed.
 
-## Pack the template package
+## Pack and publish the template package
 
 ```bash
 dotnet pack templates/SharedTools.Templates.csproj
 ```
+
+`publish-nuget.yml` publishes it when a push to master changes `templates/`. It pushes the `<Version>`
+in `SharedTools.Templates.csproj`, so raise that version to release a template change (an unchanged
+version is skipped with a warning).

@@ -17,6 +17,13 @@
   "sourceName": "SharedTools.ModuleTemplate",
   "preferNameDirectory": true,
   "symbols": {
+    "hostUrl": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "https://modules.blogfor.net",
+      "replaces": "https://modules.blogfor.net",
+      "description": "The module host that deploy.ps1 and the Deploy workflow upload to (MODULE_HOST_URL still overrides it)."
+    },
     "sharedToolsVersion": {
       "type": "parameter",
       "datatype": "text",

@@ -3,14 +3,52 @@ name: Publish NuGet Packages
 on:
   push:
     branches: [ master ]
-    # Template and docs changes don't change the packages; don't cut a release for them.
+    # Docs changes don't change any package.
     paths-ignore:
-      - 'templates/**'
       - 'docs/**'
       - '**/*.md'
+  # By hand: publishes the template package only (never cuts a library release).
+  workflow_dispatch:
 
 jobs:
+  # What a push changed: the libraries (a new SharedTools.Web/ModuleManagement release) and/or
+  # templates/ (SharedTools.Templates at the version in its csproj). Workflow and docs edits are neither.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.diff.outputs.packages }}
+      templates: ${{ steps.diff.outputs.templates }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - id: diff
+      env:
+        EVENT: ${{ github.event_name }}
+        BEFORE: ${{ github.event.before }}
+        AFTER: ${{ github.sha }}
+      run: |
+        if [ "$EVENT" = "workflow_dispatch" ]; then
+          echo "packages=false" >> "$GITHUB_OUTPUT"
+          echo "templates=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then BEFORE="$AFTER~1"; fi
+        FILES=$(git diff --name-only "$BEFORE" "$AFTER")
+        echo "Changed files:"; echo "$FILES"
+        P=false; T=false
+        if [ -n "$FILES" ]; then
+          if echo "$FILES" | grep -qvE '^(templates/|docs/|\.github/)|\.md$'; then P=true; fi
+          if echo "$FILES" | grep -qE '^templates/'; then T=true; fi
+        fi
+        echo "packages=$P" >> "$GITHUB_OUTPUT"
+        echo "templates=$T" >> "$GITHUB_OUTPUT"
+        echo "packages=$P templates=$T"
+
   publish:
+    needs: changes
+    if: needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -116,3 +154,61 @@ jobs:
         files: nuget-packages/*.nupkg
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  templates:
+    needs: changes
+    if: needs.changes.outputs.templates == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # NuGet trusted publishing (OIDC)
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 11.0.x
+
+    - name: Pack SharedTools.Templates
+      run: dotnet pack templates/SharedTools.Templates.csproj --configuration Release --output nuget-packages
+
+    # Install the package into a scratch hive, scaffold a module and publish it as a drop.
+    - name: Smoke test the template
+      run: |
+        HIVE="$RUNNER_TEMP/hive"
+        dotnet new install ./nuget-packages/SharedTools.Templates.*.nupkg --debug:custom-hive "$HIVE"
+        cd "$RUNNER_TEMP"
+        dotnet new sharedmodule -n SmokeTest --hostUrl https://example.invalid --debug:custom-hive "$HIVE"
+        grep -q 'https://example.invalid' SmokeTest/deploy.ps1
+        dotnet publish SmokeTest -c Release -o smoke-out
+        test "$(ls smoke-out/*.deps.json | wc -l)" = 1
+
+    - name: Check the version is new
+      id: check
+      run: |
+        VERSION=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' templates/SharedTools.Templates.csproj | head -n 1)
+        CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://api.nuget.org/v3-flatcontainer/sharedtools.templates/$VERSION/sharedtools.templates.$VERSION.nupkg")
+        if [ "$CODE" = "200" ]; then
+          echo "::warning::SharedTools.Templates $VERSION is already on nuget.org. Raise <Version> in templates/SharedTools.Templates.csproj to publish this change."
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "Publishing SharedTools.Templates $VERSION"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: NuGet login (trusted publishing)
+      if: steps.check.outputs.publish == 'true'
+      id: nuget-login
+      uses: NuGet/login@v1
+      with:
+        user: andrewboudreau
+
+    - name: Publish to NuGet
+      if: steps.check.outputs.publish == 'true'
+      run: |
+        dotnet nuget push "./nuget-packages/*.nupkg" \
+          --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+          --source https://api.nuget.org/v3/index.json \
+          --skip-duplicate
